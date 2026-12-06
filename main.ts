@@ -163,7 +163,7 @@ function sliceUnrank(r) {
   }
   return pos;
 }
-const SLICE_SOLVED = sliceRank([8, 9, 10, 11]); // 494
+const SLICE_SOLVED = sliceRank([8, 9, 10, 11]); // 494: the top rank, reached only when all four UD-slice edges sit in the last four positions
 
 // Phase-1 coordinates of a cubie state: twist 0..2186, flip 0..2047, slice 0..494.
 function coords1(s) {
