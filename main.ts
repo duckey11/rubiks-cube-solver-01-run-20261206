@@ -386,11 +386,12 @@ let nodeLimit = 0;   // absolute node cap for the current search segment
 
 // Node budgets per cube (tuned on practice + random scrambles).
 const P1_COLLECT_CAP = 15000000; // phase-1 collection at one depth
-const P2_SECURE_CAP = 1500000;   // first phase-2 solve (must succeed)
+const P2_SECURE_CAP = 6000000;   // one phase-2 solve while securing a solution
 const P2_TRY_CAP = 400000;       // one phase-2 improvement attempt
 const K1 = 150;                  // phase-1 solutions kept at minimal depth
 const K2 = 1000;                  // phase-1 solutions kept at depth+1 / +2
 const PER_CUBE_NODES = 60000000;
+const SECURE_TRIES = 6;          // phase-1 sequences tried per depth while securing
 
 // Phase-1 DFS: collect up to `want` solutions of at most `maxDepth` moves
 // and at least `minDepth` moves (h == 0). Returns the collected solutions.
@@ -542,27 +543,15 @@ function solveCube(start) {
     return scored;
   };
 
-  // 2. Secure a solution: phase 2 on the most promising phase-1 sequences.
-  {
-    const scored = scoreSols(sols1);
-    for (let i = 0; i < scored.length && best === null; i++) {
-      const r = withCap(P2_SECURE_CAP, () => phase2Search(scored[i].c0, 18));
-      if (r.ok && r.value) { best = scored[i].seq.concat(r.value); bestLen = best.length; }
-    }
-    sols1 = scored.map((s) => s.seq);
-  }
-  if (best === null) return []; // should not happen; stay answered
-
-  // 3. Improve: phase 2 on the remaining minimal-depth phase-1 solutions,
-  // only accepting strictly shorter totals. Solutions are tried in order of
-  // their phase-2 lower bound (most promising first), so the best total
-  // drops early and later attempts get a tighter, cheaper limit.
-  const improve = (sols, d) => {
+  // Improve: phase 2 on phase-1 solutions, only accepting strictly shorter
+  // totals. The limit uses each sequence's own length. Most promising first,
+  // so the best total drops early and later attempts get a tighter limit.
+  const improve = (sols) => {
     const scored = scoreSols(sols);
     for (const { seq, c0, h2 } of scored) {
       if (nodes >= PER_CUBE_NODES) return;
-      const limit = bestLen - 1 - d;
-      if (limit < 0) return;
+      const limit = bestLen - 1 - seq.length;
+      if (limit < 0) continue;
       if (h2 > limit) continue;
       const r = withCap(P2_TRY_CAP, () => phase2Search(c0, limit));
       if (r.ok && r.value) {
@@ -571,18 +560,47 @@ function solveCube(start) {
       }
     }
   };
-  improve(sols1, d1);
 
-  // 4. More phase-1 diversity at depth d1+1, then d1+2 (only while the cube
-  // is still far from par), while budget remains. Only exact-depth
-  // solutions are kept (shorter ones were already tried).
-  for (let extra = 1; extra <= 2 && nodes < PER_CUBE_NODES; extra++) {
-    if (extra === 2 && bestLen <= 19) break;
+  // Secure a solution from one level's sequences (most promising first).
+  const secureFrom = (sols) => {
+    const scored = scoreSols(sols);
+    const tries = Math.min(SECURE_TRIES, scored.length);
+    for (let i = 0; i < tries && best === null; i++) {
+      const r = withCap(P2_SECURE_CAP, () => phase2Search(scored[i].c0, 18));
+      if (r.ok && r.value) { best = scored[i].seq.concat(r.value); bestLen = best.length; }
+    }
+  };
+
+  // 2. Secure a solution at minimal depth, falling back to deeper levels
+  // when no minimal-depth sequence completes within the cap (a hard H state).
+  const triedLevels = [sols1];
+  const triedDepths = new Set([d1]);
+  secureFrom(sols1);
+  for (let extra = 1; extra <= 2 && best === null; extra++) {
     const d = d1 + extra;
     if (d > 13) break;
     const r = withCap(P1_COLLECT_CAP, () => phase1Collect(tw0, fl0, sl0, d, K2, d));
     const sols = r.value || [];
-    if (sols.length) improve(sols, d);
+    if (sols.length) {
+      triedLevels.push(sols);
+      triedDepths.add(d);
+      secureFrom(sols);
+    }
+  }
+  if (best === null) return []; // should not happen; stay answered
+
+  // 3. Improve on all levels collected so far.
+  for (const sols of triedLevels) improve(sols);
+
+  // 4. More phase-1 diversity at deeper depths while budget remains.
+  // Only exact-depth solutions are kept (shorter ones were already tried).
+  for (let extra = 1; extra <= 2 && nodes < PER_CUBE_NODES; extra++) {
+    if (extra === 2 && bestLen <= 19) break;
+    const d = d1 + extra;
+    if (d > 13 || triedDepths.has(d)) continue;
+    const r = withCap(P1_COLLECT_CAP, () => phase1Collect(tw0, fl0, sl0, d, K2, d));
+    const sols = r.value || [];
+    if (sols.length) improve(sols);
   }
 
   const simp = simplify(best);
